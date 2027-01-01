@@ -1,0 +1,6 @@
+{
+  "name": "بارگیر — دانلود منیجر حرفه‌ای",
+  "description": "مدیریت و دانلود سریع فایل‌های مستقیم با قابلیت توقف و ادامه، صف هوشمند، محدودیت سرعت و دسته‌بندی خودکار.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
