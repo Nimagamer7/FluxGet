@@ -1,0 +1,96 @@
+name: Build and Release FluxGet
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (optional, e.g. v1.0.0)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Run unit tests
+        run: npx tsx --test src/utils/*.test.ts server/*.test.ts
+
+      - name: Type-check
+        run: npm run lint
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Resolve release tag
+        id: meta
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if [ "$REF_TYPE" = "tag" ]; then
+            TAG="$REF_NAME"
+          elif [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="v0.1.${RUN_NUMBER}"
+          fi
+
+          if ! printf '%s' "$TAG" | grep -Eq '^[a-zA-Z0-9._-]+$'; then
+            echo "Invalid release tag format: $TAG" >&2
+            exit 1
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "zip_name=fluxget-${TAG}.zip" >> "$GITHUB_OUTPUT"
+          echo "tar_name=fluxget-${TAG}.tar.gz" >> "$GITHUB_OUTPUT"
+
+      - name: Package release archives
+        env:
+          ZIP_NAME: ${{ steps.meta.outputs.zip_name }}
+          TAR_NAME: ${{ steps.meta.outputs.tar_name }}
+        run: |
+          mkdir -p release-staging
+          cp -r dist server src package.json tsconfig.json vite.config.ts metadata.json .env.example index.html server.ts release-staging/
+          (cd release-staging && zip -r "../${ZIP_NAME}" .)
+          tar -czf "${TAR_NAME}" -C release-staging .
+          rm -rf release-staging
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          TARGET_SHA: ${{ github.sha }}
+          ZIP_NAME: ${{ steps.meta.outputs.zip_name }}
+          TAR_NAME: ${{ steps.meta.outputs.tar_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP_NAME" "$TAR_NAME" --clobber
+          else
+            gh release create "$TAG" "$ZIP_NAME" "$TAR_NAME" \
+              --title "FluxGet ${TAG}" \
+              --target "$TARGET_SHA" \
+              --generate-notes \
+              --latest
+          fi
