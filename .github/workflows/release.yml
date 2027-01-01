@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (optional, e.g. v1.0.0)"
+        description: "Release tag (optional, defaults to package.json version e.g. v1.0.0)"
         required: false
         type: string
 
@@ -41,7 +41,7 @@ jobs:
       - name: Build frontend
         run: npm run build
 
-      - name: Resolve release tag
+      - name: Resolve release version and tag
         id: meta
         env:
           REF_TYPE: ${{ github.ref_type }}
@@ -49,12 +49,13 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
+          PKG_VERSION="$(node -p "require('./package.json').version")"
           if [ "$REF_TYPE" = "tag" ]; then
             TAG="$REF_NAME"
           elif [ -n "$INPUT_TAG" ]; then
             TAG="$INPUT_TAG"
           else
-            TAG="v0.1.${RUN_NUMBER}"
+            TAG="v${PKG_VERSION}"
           fi
 
           if ! printf '%s' "$TAG" | grep -Eq '^[a-zA-Z0-9._-]+$'; then
@@ -62,17 +63,49 @@ jobs:
             exit 1
           fi
 
+          VERSION_NAME="${TAG#v}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=fluxget-${TAG}.apk" >> "$GITHUB_OUTPUT"
           echo "zip_name=fluxget-${TAG}.zip" >> "$GITHUB_OUTPUT"
           echo "tar_name=fluxget-${TAG}.tar.gz" >> "$GITHUB_OUTPUT"
 
-      - name: Package release archives
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+          cache: "gradle"
+
+      - name: Sync Android project with web build
+        run: ./node_modules/.bin/cap sync android
+
+      - name: Build Android APK
+        working-directory: android
+        env:
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          APK_NAME: ${{ steps.meta.outputs.apk_name }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug \
+            -PappVersionName="$VERSION_NAME" \
+            -PappVersionCode="$VERSION_CODE" \
+            --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk "../${APK_NAME}"
+
+      - name: Package web/server release archives
         env:
           ZIP_NAME: ${{ steps.meta.outputs.zip_name }}
           TAR_NAME: ${{ steps.meta.outputs.tar_name }}
         run: |
           mkdir -p release-staging
-          cp -r dist server src package.json tsconfig.json vite.config.ts metadata.json .env.example index.html server.ts release-staging/
+          for item in dist server src package.json tsconfig.json vite.config.ts metadata.json .env.example index.html server.ts capacitor.config.json; do
+            if [ -e "$item" ]; then
+              cp -r "$item" release-staging/
+            fi
+          done
           (cd release-staging && zip -r "../${ZIP_NAME}" .)
           tar -czf "${TAR_NAME}" -C release-staging .
           rm -rf release-staging
@@ -82,13 +115,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.meta.outputs.tag }}
           TARGET_SHA: ${{ github.sha }}
+          APK_NAME: ${{ steps.meta.outputs.apk_name }}
           ZIP_NAME: ${{ steps.meta.outputs.zip_name }}
           TAR_NAME: ${{ steps.meta.outputs.tar_name }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ZIP_NAME" "$TAR_NAME" --clobber
+            gh release upload "$TAG" "$APK_NAME" "$ZIP_NAME" "$TAR_NAME" --clobber
           else
-            gh release create "$TAG" "$ZIP_NAME" "$TAR_NAME" \
+            gh release create "$TAG" "$APK_NAME" "$ZIP_NAME" "$TAR_NAME" \
               --title "FluxGet ${TAG}" \
               --target "$TARGET_SHA" \
               --generate-notes \
