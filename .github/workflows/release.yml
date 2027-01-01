@@ -30,10 +30,10 @@ jobs:
           node-version: "22"
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --no-audit --no-fund --legacy-peer-deps
 
       - name: Run unit tests
-        run: npx tsx --test src/utils/*.test.ts server/*.test.ts
+        run: ./node_modules/.bin/tsx --test src/utils/*.test.ts server/*.test.ts
 
       - name: Type-check
         run: npm run lint
